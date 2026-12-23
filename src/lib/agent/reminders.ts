@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { decryptSecret, hashTmsKey } from "@/lib/crypto/secrets";
 import { TEMPLATES } from "./templates";
 import type { Language } from "./types";
 
@@ -34,7 +35,7 @@ export async function processNoReplyReminders(
   // 1. Find active conversations with zero customer turns and no reminder sent yet
   const { data: dueForReminder } = await supabase
     .from("conversations")
-    .select("id, shipment_id, awb, language, created_at")
+    .select("id, shipment_id, awb, language, tms_api_key_enc, created_at")
     .eq("status", "active")
     .eq("turn_count", 0)
     .is("reminder_sent_at", null)
@@ -49,11 +50,16 @@ export async function processNoReplyReminders(
       .maybeSingle();
 
     if (shipment?.customer_phone) {
-      const { data: optOut } = await supabase
+      const rawKey = conv.tms_api_key_enc
+        ? decryptSecret(conv.tms_api_key_enc as string)
+        : process.env.TMS_API_KEY?.trim() ?? "";
+      const optQuery = supabase
         .from("opt_outs")
         .select("id")
-        .eq("phone", shipment.customer_phone)
-        .maybeSingle();
+        .eq("phone", shipment.customer_phone);
+      const { data: optOut } = rawKey
+        ? await optQuery.eq("tms_key_hash", hashTmsKey(rawKey)).maybeSingle()
+        : await optQuery.maybeSingle();
 
       if (optOut) {
         await supabase

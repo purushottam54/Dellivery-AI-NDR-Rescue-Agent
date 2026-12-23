@@ -7,7 +7,7 @@ import {
   processCustomerTurn,
 } from "@/lib/agent/state-machine";
 import type { ConversationRecord, ShipmentContext } from "@/lib/agent/types";
-import { decryptSecret, encryptSecret } from "@/lib/crypto/secrets";
+import { decryptSecret, encryptSecret, hashTmsKey } from "@/lib/crypto/secrets";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { TmsApiError, TmsClient } from "@/lib/tms/client";
 
@@ -131,12 +131,14 @@ export async function handleCreateEvalConversation(
   const language = normalizeLanguage(ndrEvent.customer.preferred_language);
   const encryptedKey = encryptSecret(tmsApiKey);
 
-  // Check if this customer phone has previously opted out (STOP on any earlier order).
-  // A customer who sent STOP must NEVER be messaged again, even for another order.
+  // Check if this customer phone has previously opted out under the SAME TMS key.
+  // STOP only blocks a phone within the same TMS key/tenant.
+  const tmsKeyHash = hashTmsKey(tmsApiKey);
   const { data: priorOptOut } = await supabase
     .from("opt_outs")
     .select("id")
     .eq("phone", ndrEvent.customer.phone)
+    .eq("tms_key_hash", tmsKeyHash)
     .maybeSingle();
 
   const isOptedOut = Boolean(priorOptOut);

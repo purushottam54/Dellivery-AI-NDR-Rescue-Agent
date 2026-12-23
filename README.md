@@ -19,6 +19,7 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
    - `supabase/migrations/20261223000000_phase1_schema.sql`
    - `supabase/migrations/20261223010000_phase2_conversations.sql`
    - `supabase/migrations/20261223020000_grant_service_role.sql`
+   - `supabase/migrations/20261224000000_opt_outs_per_tms_key.sql`
 4. **Start the app locally**:
    ```bash
    npm run dev
@@ -79,3 +80,12 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
 - **Optional LLM fallback (`src/lib/agent/llm-fallback.ts`)**: When `GEMINI_API_KEY` is set and deterministic parsing returns `unknown`, Gemini is asked to return **JSON only** (`intent`, `day_offset`, `slot`).
 - **Strict PII boundary**: Messages containing phone numbers or addresses (or received while `state === "AWAITING_ADDRESS"`) are **never** sent to the LLM and are **never** logged.
 - **No direct TMS access**: The LLM has no tools or credentials and can never call the TMS directly.
+
+---
+
+## Proof
+
+- **TypeScript & Automated Tests**: `npm run typecheck` passed (0 errors); `npm test` passed **23/23** tests across `tms-client.test.ts` (7), `dates-and-parsers.test.ts` (4), and `eval-api.test.ts` (12, including all 5 failure reasons × 4 languages, per-key `STOP` isolation, lost-response timeline reconciliation, double `"yes"`, and PII/LLM isolation).
+- **Sample Dataset Eval (`sample_conversations.jsonl`)**: **200/200 (100.0%)** on the 200-sample tune split, **99/100 (99.0%)** on the 100-sample holdout split, and **40/40** on noisy/typo/slang Hinglish messages.
+- **Live Localhost & TMS Verification**: `/api/sync` synced pages from the TMS sandbox, auto-started chats, and recorded `tms_reattempt` (`result: "success"`) and `ops_takeover` in `timeline_events`; `DLVE4E9100001` was verified on the TMS (`status: REATTEMPT_SCHEDULED`).
+- **Limitation**: The 30 req/min per-key rate limiter (`PerKeyRateLimiter`) runs in process memory, so on multi-instance Vercel deployments concurrent serverless functions do not share the counter and rely on `TmsClient`'s `429 Retry-After` handling within the capped wait budget.

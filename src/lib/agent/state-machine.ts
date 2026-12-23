@@ -236,14 +236,16 @@ export async function processCustomerTurn(
   );
   const convWithLang: ConversationRecord = { ...conversation, language: lang };
 
-  // After STOP (either on this conversation or any earlier order for this phone), send nothing more.
+  // After STOP (either on this conversation or another order under the SAME TMS key), send nothing more.
   if (conversation.state === "OPTED_OUT") {
     return { replies: [], state: "OPTED_OUT", status: "opted_out" };
   }
+  const tmsKeyHash = tms.getKeyHash();
   const { data: optedOutPhone } = await supabase
     .from("opt_outs")
     .select("id")
     .eq("phone", shipment.customer_phone)
+    .eq("tms_key_hash", tmsKeyHash)
     .maybeSingle();
   if (optedOutPhone) {
     return { replies: [], state: "OPTED_OUT", status: "opted_out" };
@@ -345,11 +347,12 @@ export async function processCustomerTurn(
     await supabase.from("opt_outs").upsert(
       {
         phone: shipment.customer_phone,
+        tms_key_hash: tmsKeyHash,
         awb: shipment.awb,
         reason: "customer_stop",
         tms_synced: tmsSynced,
       },
-      { onConflict: "phone" }
+      { onConflict: "phone,tms_key_hash" }
     );
 
     await supabase.from("timeline_events").insert({

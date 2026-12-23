@@ -6,7 +6,7 @@ import {
   getInitialStateForReason,
   getOpeningReply,
 } from "@/lib/agent/state-machine";
-import { encryptSecret } from "@/lib/crypto/secrets";
+import { encryptSecret, hashTmsKey } from "@/lib/crypto/secrets";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { TmsApiError, TmsClient } from "@/lib/tms/client";
 import type { NdrEvent } from "@/lib/tms/types";
@@ -136,9 +136,14 @@ export async function POST(req: NextRequest) {
       const shipIds = (upsertedShipments ?? []).map((s) => s.id as string);
       const phones = (upsertedShipments ?? []).map((s) => s.customer_phone as string);
 
+      const tmsKeyHash = hashTmsKey(tmsApiKey);
       const [{ data: existingConvs }, { data: optOutRows }] = await Promise.all([
         supabase.from("conversations").select("shipment_id").in("shipment_id", shipIds),
-        supabase.from("opt_outs").select("phone").in("phone", phones),
+        supabase
+          .from("opt_outs")
+          .select("phone")
+          .eq("tms_key_hash", tmsKeyHash)
+          .in("phone", phones),
       ]);
 
       const hasConv = new Set((existingConvs ?? []).map((c) => c.shipment_id as string));

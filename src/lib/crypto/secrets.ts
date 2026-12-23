@@ -1,7 +1,15 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
+
+/**
+ * One-way SHA-256 hash of a TMS API key for scoping opt-outs per tenant key
+ * without ever storing or logging the raw key.
+ */
+export function hashTmsKey(apiKey: string): string {
+  return createHash("sha256").update(apiKey.trim()).digest("hex").slice(0, 32);
+}
 
 function getEncryptionKey(): Buffer {
   const raw = process.env.ENCRYPTION_KEY?.trim();

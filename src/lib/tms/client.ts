@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { buildIdempotencyKey } from "./idempotency";
 import { PerKeyRateLimiter, sharedKeyRateLimiter } from "./rate-limiter";
 import type {
@@ -133,6 +134,14 @@ export class TmsClient {
     } else {
       this.rateLimiter = sharedKeyRateLimiter;
     }
+  }
+
+  /**
+   * Returns a non-reversible hash of this client's API key for tenant-scoped
+   * operations (such as opt_outs) without ever exposing the raw key.
+   */
+  getKeyHash(): string {
+    return createHash("sha256").update(this.apiKey).digest("hex").slice(0, 32);
   }
 
   private async request<T>(

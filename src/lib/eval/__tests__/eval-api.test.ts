@@ -567,7 +567,7 @@ describe("Eval API E2E", () => {
       { supabase: db.client, createTmsClient: createTms }
     );
 
-    // New order for the SAME customer phone must send 0 messages
+    // New order for the SAME customer phone under the SAME TMS key must send 0 messages
     const c2 = await (
       await handleCreateEvalConversation(
         { awb: "DLV_STOP_2", tms_api_key: "k-stop" },
@@ -575,6 +575,15 @@ describe("Eval API E2E", () => {
       )
     ).json();
     expect(c2.messages).toEqual([]);
+
+    // New order for the SAME customer phone under a DIFFERENT TMS key must NOT be blocked
+    const c3 = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_STOP_2", tms_api_key: "k-other-tenant" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(c3.messages).toHaveLength(1);
 
     const m2 = await (
       await handleEvalMessage(
@@ -808,5 +817,97 @@ describe("Eval API E2E", () => {
     ).json();
     expect(doneRes.messages[0].text).toContain("Done!");
     expect(writtenBody).toEqual({ date: "2026-12-26", slot: "morning" });
+  });
+
+  it("handles all 5 failure reasons across English, Hinglish, Hindi, and Tamil via Eval APIs", async () => {
+    const db = createInMemorySupabase();
+    const fixedNow = () => new Date("2026-12-23T06:00:00.000Z"); // Wed IST
+
+    const reasons = [
+      "CUSTOMER_NOT_REACHABLE",
+      "ADDRESS_ISSUE",
+      "FUTURE_DELIVERY_REQUESTED",
+      "CUSTOMER_REFUSED",
+      "COD_NOT_READY",
+    ] as const;
+    const languages = ["en", "hinglish", "hi", "ta"] as const;
+
+    const turnsByCase: Record<string, Record<string, string[]>> = {
+      CUSTOMER_NOT_REACHABLE: {
+        en: ["Deliver tomorrow morning", "Yes"],
+        hinglish: ["kal subah bhejdo", "Haan"],
+        hi: ["कल सुबह भेज दीजिए", "हाँ"],
+        ta: ["நாளை காலை வாருங்கள்", "ஆம்"],
+      },
+      FUTURE_DELIVERY_REQUESTED: {
+        en: ["Deliver day after tomorrow afternoon", "Yes"],
+        hinglish: ["parso dopahar theek hai", "Haan"],
+        hi: ["परसों दोपहर को भेज दीजिए", "हाँ"],
+        ta: ["நாளை மறுநாள் மதியம் அனுப்புங்கள்", "ஆம்"],
+      },
+      ADDRESS_ISSUE: {
+        en: ["House 14, 2nd Cross, near SBI ATM, 560038", "Yes"],
+        hinglish: ["House 14, 2nd Cross, SBI ATM ke paas, pincode 560038", "Haan"],
+        hi: ["House 14, 2nd Cross, SBI ATM के पास, पिनकोड 560038", "हाँ"],
+        ta: ["House 14, 2nd Cross, SBI ATM அருகில், பின்கோடு 560038", "ஆம்"],
+      },
+      CUSTOMER_REFUSED: {
+        en: ["I never ordered this. Cancel it.", "Yes"],
+        hinglish: ["Maine order hi nahi kiya. Cancel karo", "Haan"],
+        hi: ["मैंने यह ऑर्डर नहीं किया। रद्द कीजिए।", "हाँ"],
+        ta: ["நான் இதை ஆர்டர் செய்யவில்லை. ரத்து செய்யுங்கள்.", "ஆம்"],
+      },
+      COD_NOT_READY: {
+        en: ["Send me a UPI link", "Yes"],
+        hinglish: ["UPI link bhej do", "Haan"],
+        hi: ["ऑनलाइन भुगतान करना है", "हाँ"],
+        ta: ["ஆன்லைனில் செலுத்தலாமா?", "ஆம்"],
+      },
+    };
+
+    for (const reason of reasons) {
+      for (const lang of languages) {
+        const awb = `DLV_${reason}_${lang}`;
+        const ndr = makeNdr({
+          awb,
+          ndr_id: `NDR_${awb}`,
+          reason_code: reason,
+          customer: { name: "Test", phone: `98000000${reasons.indexOf(reason)}${languages.indexOf(lang)}`, preferred_language: lang },
+        });
+        let wrote = false;
+        const createTms = (key: string) =>
+          new TmsClient({
+            apiKey: key,
+            fetchImpl: async (url, init) => {
+              const u = String(url);
+              if (u.includes("/v1/ndr?awb=")) return jsonResp({ events: [ndr], next_page: null });
+              if (u.includes("/v1/pincodes/")) return jsonResp({ pincode: "560038", serviceable: true });
+              if (init?.method === "POST") {
+                wrote = true;
+                return jsonResp({ ok: true });
+              }
+              return jsonResp({}, 404);
+            },
+          });
+
+        const startRes = await handleCreateEvalConversation(
+          { awb, tms_api_key: `key-${awb}` },
+          { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+        );
+        expect(startRes.status).toBe(200);
+        const startJson = (await startRes.json()) as { conversation_id: string; messages: Array<{ text: string }> };
+        expect(startJson.messages).toHaveLength(1);
+
+        for (const msg of turnsByCase[reason][lang]) {
+          const mRes = await handleEvalMessage(
+            startJson.conversation_id,
+            { text: msg },
+            { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+          );
+          expect(mRes.status).toBe(200);
+        }
+        expect(wrote).toBe(true);
+      }
+    }
   });
 });

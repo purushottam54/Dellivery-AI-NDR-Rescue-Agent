@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDashboardSession } from "@/lib/auth/dashboard";
+import { decryptSecret, hashTmsKey } from "@/lib/crypto/secrets";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export async function POST(
@@ -27,7 +28,7 @@ export async function POST(
   const supabase = createServerSupabaseClient();
   const { data: conv } = await supabase
     .from("conversations")
-    .select("id, shipment_id, awb, state")
+    .select("id, shipment_id, awb, state, tms_api_key_enc")
     .eq("id", id)
     .maybeSingle();
 
@@ -48,11 +49,16 @@ export async function POST(
     .eq("id", conv.shipment_id)
     .maybeSingle();
   if (shipment?.customer_phone) {
-    const { data: optOut } = await supabase
+    const rawKey = conv.tms_api_key_enc
+      ? decryptSecret(conv.tms_api_key_enc)
+      : process.env.TMS_API_KEY?.trim() ?? "";
+    const optQuery = supabase
       .from("opt_outs")
       .select("id")
-      .eq("phone", shipment.customer_phone)
-      .maybeSingle();
+      .eq("phone", shipment.customer_phone);
+    const { data: optOut } = rawKey
+      ? await optQuery.eq("tms_key_hash", hashTmsKey(rawKey)).maybeSingle()
+      : await optQuery.maybeSingle();
     if (optOut) {
       return NextResponse.json(
         { error: "Customer phone is in opt_outs; cannot send message" },

@@ -4,7 +4,7 @@ import {
   getInitialStateForReason,
   getOpeningReply,
 } from "@/lib/agent/state-machine";
-import { encryptSecret } from "@/lib/crypto/secrets";
+import { encryptSecret, hashTmsKey } from "@/lib/crypto/secrets";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { TmsClient } from "@/lib/tms/client";
 
@@ -126,11 +126,12 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Enforce STOP across all orders for this customer phone
+  // Enforce STOP within the same TMS key
   const { data: priorOptOut } = await supabase
     .from("opt_outs")
     .select("id")
     .eq("phone", shipment.customer_phone)
+    .eq("tms_key_hash", hashTmsKey(tmsApiKey))
     .maybeSingle();
 
   const language = normalizeLanguage(
