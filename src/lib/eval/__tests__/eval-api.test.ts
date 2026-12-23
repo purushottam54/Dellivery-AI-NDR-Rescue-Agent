@@ -1,0 +1,684 @@
+import { randomUUID } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  handleCreateEvalConversation,
+  handleEvalMessage,
+} from "../handlers";
+import { TmsClient } from "@/lib/tms/client";
+import type { NdrEvent } from "@/lib/tms/types";
+
+type Row = Record<string, unknown>;
+
+/**
+ * Minimal in-memory Supabase query builder for E2E handler tests.
+ */
+function createInMemorySupabase() {
+  const tables: Record<string, Row[]> = {
+    shipments: [],
+    conversations: [],
+    messages: [],
+    timeline_events: [],
+    opt_outs: [],
+  };
+
+  function makeQuery(table: string) {
+    let filters: Array<(row: Row) => boolean> = [];
+    let pendingOp: "select" | "insert" | "upsert" | "update" = "select";
+    let opPayload: Row | Row[] | null = null;
+    let onConflictCols: string[] = [];
+
+    const applyFilters = (rows: Row[]) =>
+      rows.filter((r) => filters.every((fn) => fn(r)));
+
+    const execute = async (): Promise<{ data: unknown; error: null }> => {
+      const store = tables[table];
+      if (pendingOp === "select") {
+        return { data: applyFilters(store).map((r) => ({ ...r })), error: null };
+      }
+
+      if (pendingOp === "insert") {
+        const items = Array.isArray(opPayload) ? opPayload : [opPayload!];
+        const inserted = items.map((item) => {
+          const row = { id: randomUUID(), created_at: new Date().toISOString(), ...item };
+          store.push(row);
+          return { ...row };
+        });
+        return { data: inserted, error: null };
+      }
+
+      if (pendingOp === "upsert") {
+        const items = Array.isArray(opPayload) ? opPayload : [opPayload!];
+        const out: Row[] = [];
+        for (const item of items) {
+          const existingIdx = store.findIndex((r) =>
+            onConflictCols.every((col) => r[col] === item[col])
+          );
+          if (existingIdx >= 0) {
+            store[existingIdx] = { ...store[existingIdx], ...item };
+            out.push({ ...store[existingIdx] });
+          } else {
+            const row = { id: randomUUID(), created_at: new Date().toISOString(), ...item };
+            store.push(row);
+            out.push({ ...row });
+          }
+        }
+        return { data: out, error: null };
+      }
+
+      if (pendingOp === "update") {
+        const updated: Row[] = [];
+        for (let i = 0; i < store.length; i++) {
+          if (filters.every((fn) => fn(store[i]))) {
+            store[i] = { ...store[i], ...(opPayload as Row) };
+            updated.push({ ...store[i] });
+          }
+        }
+        return { data: updated, error: null };
+      }
+
+      return { data: [], error: null };
+    };
+
+    const builder = {
+      select(_cols?: string) {
+        return builder;
+      },
+      insert(payload: Row | Row[]) {
+        pendingOp = "insert";
+        opPayload = payload;
+        return builder;
+      },
+      upsert(payload: Row | Row[], opts?: { onConflict?: string }) {
+        pendingOp = "upsert";
+        opPayload = payload;
+        onConflictCols = (opts?.onConflict ?? "id")
+          .split(",")
+          .map((s) => s.trim());
+        return builder;
+      },
+      update(payload: Row) {
+        pendingOp = "update";
+        opPayload = payload;
+        return builder;
+      },
+      eq(col: string, val: unknown) {
+        filters.push((r) => r[col] === val);
+        return builder;
+      },
+      or(expr: string) {
+        // Supports "locked_until.is.null,locked_until.lt.<iso>"
+        const parts = expr.split(",");
+        filters.push((r) =>
+          parts.some((p) => {
+            if (p === "locked_until.is.null") {
+              return r.locked_until === null || r.locked_until === undefined;
+            }
+            if (p.startsWith("locked_until.lt.")) {
+              const iso = p.slice("locked_until.lt.".length);
+              return typeof r.locked_until === "string" && r.locked_until < iso;
+            }
+            return false;
+          })
+        );
+        return builder;
+      },
+      async maybeSingle() {
+        const res = await execute();
+        const arr = res.data as Row[];
+        return { data: arr[0] ?? null, error: null };
+      },
+      async single() {
+        const res = await execute();
+        const arr = res.data as Row[];
+        return { data: arr[0] ?? null, error: null };
+      },
+      then<TResult1 = { data: unknown; error: null }>(
+        onfulfilled?: ((value: { data: unknown; error: null }) => TResult1 | PromiseLike<TResult1>) | null
+      ) {
+        return execute().then(onfulfilled);
+      },
+    };
+
+    return builder;
+  }
+
+  return {
+    client: {
+      from: (table: string) => makeQuery(table),
+    } as unknown as SupabaseClient,
+    tables,
+  };
+}
+
+function makeNdr(overrides: Partial<NdrEvent> = {}): NdrEvent {
+  return {
+    ndr_id: "NDR001",
+    awb: "DLV_TEST_1",
+    brand: "Bewakoof",
+    reason_code: "CUSTOMER_NOT_REACHABLE",
+    courier_remark: "Phone off",
+    attempt_no: 1,
+    attempted_at: "2026-12-23T08:00:00.000Z",
+    payment_mode: "COD",
+    cod_amount: 499,
+    customer: {
+      name: "Test Customer",
+      phone: "9876543210",
+      preferred_language: "en",
+    },
+    address: {
+      line1: "12 MG Road",
+      city: "Bengaluru",
+      pincode: "560038",
+    },
+    items: [{ sku: "SKU1", name: "T-Shirt", qty: 1 }],
+    ...overrides,
+  };
+}
+
+function jsonResp(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("Eval API E2E", () => {
+  beforeEach(() => {
+    process.env.EVAL_API_ENABLED = "true";
+    process.env.ENCRYPTION_KEY =
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  });
+
+  it("gates endpoints by EVAL_API_ENABLED and rejects disallowed fields like reason_code", async () => {
+    process.env.EVAL_API_ENABLED = "false";
+    const db = createInMemorySupabase();
+    const resDisabled = await handleCreateEvalConversation(
+      { awb: "DLV_TEST_1", tms_api_key: "key-1" },
+      { supabase: db.client }
+    );
+    expect(resDisabled.status).toBe(404);
+
+    process.env.EVAL_API_ENABLED = "true";
+    const resBad = await handleCreateEvalConversation(
+      { awb: "DLV_TEST_1", tms_api_key: "key-1", reason_code: "ADDRESS_ISSUE" },
+      { supabase: db.client }
+    );
+    expect(resBad.status).toBe(400);
+  });
+
+  it("encrypts tms_api_key and completes English address flow with 5-digit pincode rejection", async () => {
+    const db = createInMemorySupabase();
+    const tmsCalls: string[] = [];
+    const ndr = makeNdr({
+      awb: "DLV_ADDR_1",
+      reason_code: "ADDRESS_ISSUE",
+      customer: { name: "A", phone: "9876543210", preferred_language: "en" },
+    });
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url, init) => {
+          tmsCalls.push(`${init?.method ?? "GET"} ${String(url)}`);
+          if (String(url).includes("/v1/ndr?awb=")) {
+            return jsonResp({ events: [ndr], next_page: null });
+          }
+          if (String(url).endsWith("/v1/pincodes/560038")) {
+            return jsonResp({ pincode: "560038", serviceable: true });
+          }
+          if (String(url).endsWith("/address")) {
+            return jsonResp({ ok: true });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    const startRes = await handleCreateEvalConversation(
+      { awb: "DLV_ADDR_1", tms_api_key: "secret-tenant-key" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    expect(startRes.status).toBe(200);
+    const startJson = (await startRes.json()) as {
+      conversation_id: string;
+      messages: Array<{ text: string }>;
+    };
+    expect(startJson.messages).toHaveLength(1);
+
+    // Stored key must be encrypted, never plaintext
+    expect(db.tables.conversations[0].tms_api_key_enc).not.toBe(
+      "secret-tenant-key"
+    );
+
+    // Turn 1: invalid 5-digit pincode
+    const t1 = await handleEvalMessage(
+      startJson.conversation_id,
+      { text: "House 14, 2nd Cross, near SBI ATM, 56003" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    const t1Json = (await t1.json()) as { messages: Array<{ text: string }> };
+    expect(t1Json.messages[0].text.toLowerCase()).toContain("6-digit");
+
+    // Turn 2: valid 6-digit pincode
+    const t2 = await handleEvalMessage(
+      startJson.conversation_id,
+      { text: "Sorry, 560038" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    const t2Json = (await t2.json()) as { messages: Array<{ text: string }> };
+    expect(t2Json.messages[0].text).toContain("560038");
+
+    // Turn 3: confirm
+    const t3 = await handleEvalMessage(
+      startJson.conversation_id,
+      { text: "Yes, correct" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    const t3Json = (await t3.json()) as { messages: Array<{ text: string }> };
+    expect(t3Json.messages[0].text).toContain("Done!");
+    expect(
+      tmsCalls.filter((c) => c.startsWith("POST") && c.endsWith("/address"))
+    ).toHaveLength(1);
+  });
+
+  it("handles Hinglish slot, Hindi prepaid, and Tamil 'never ordered' confirm-once RTO", async () => {
+    const db = createInMemorySupabase();
+    const fixedNow = () => new Date("2026-12-23T06:00:00.000Z"); // Wed IST
+    const writes: string[] = [];
+
+    const ndrs: Record<string, NdrEvent> = {
+      DLV_HI_1: makeNdr({
+        awb: "DLV_HI_1",
+        ndr_id: "NDR_HI_1",
+        reason_code: "COD_NOT_READY",
+        customer: { name: "B", phone: "9876543211", preferred_language: "hi" },
+      }),
+      DLV_TA_1: makeNdr({
+        awb: "DLV_TA_1",
+        ndr_id: "NDR_TA_1",
+        reason_code: "CUSTOMER_REFUSED",
+        customer: { name: "C", phone: "9876543212", preferred_language: "ta" },
+      }),
+    };
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("/v1/ndr?awb=")) {
+            const awb = new URL(u).searchParams.get("awb")!;
+            return jsonResp({ events: [ndrs[awb]], next_page: null });
+          }
+          if (init?.method === "POST") {
+            writes.push(u);
+            return jsonResp({ ok: true });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    // Hindi prepaid
+    const hiStart = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_HI_1", tms_api_key: "k-hi" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    await handleEvalMessage(
+      hiStart.conversation_id,
+      { text: "नकद नहीं था। क्या मैं ऑनलाइन भुगतान कर सकता हूँ?" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+    const hiDone = await (
+      await handleEvalMessage(
+        hiStart.conversation_id,
+        { text: "हाँ, सही है" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(hiDone.messages[0].text).toContain("प्रीपेड");
+
+    // Tamil "I never ordered this" -> confirm once -> RTO
+    const taStart = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_TA_1", tms_api_key: "k-ta" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    const taAsk = await (
+      await handleEvalMessage(
+        taStart.conversation_id,
+        { text: "நான் இதை ஆர்டர் செய்யவில்லை. ரத்து செய்யுங்கள்." },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(taAsk.messages[0].text).toContain("RTO");
+    expect(writes.filter((w) => w.endsWith("/rto"))).toHaveLength(0);
+
+    const taDone = await (
+      await handleEvalMessage(
+        taStart.conversation_id,
+        { text: "ஆம், சரி" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(taDone.messages[0].text).toContain("RTO");
+    expect(writes.filter((w) => w.endsWith("/rto"))).toHaveLength(1);
+  });
+
+  it("prevents duplicate writes on double 'yes' and concurrent requests, reconciles lost responses, and supports STOP after RESOLVED", async () => {
+    const db = createInMemorySupabase();
+    const fixedNow = () => new Date("2026-12-23T06:00:00.000Z"); // Wed IST
+    const ndr = makeNdr({
+      awb: "DLV_DUP_1",
+      reason_code: "CUSTOMER_NOT_REACHABLE",
+      customer: { name: "D", phone: "9876543213", preferred_language: "en" },
+    });
+
+    let reattemptPosts = 0;
+    let optOutPosts = 0;
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        maxRetries: 1,
+        baseBackoffMs: 1,
+        maxTotalWaitMs: 100,
+        sleepImpl: async () => {},
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("/v1/ndr?awb=")) {
+            return jsonResp({ events: [ndr], next_page: null });
+          }
+          if (u.endsWith("/reattempt") && init?.method === "POST") {
+            reattemptPosts += 1;
+            // Simulate lost response after server processed write
+            return jsonResp({ error: "timeout" }, 504);
+          }
+          if (u.endsWith("/v1/shipments/DLV_DUP_1")) {
+            return jsonResp({
+              awb: "DLV_DUP_1",
+              status: "reattempt_scheduled",
+              timeline: [
+                {
+                  event: "reattempt_scheduled",
+                  date: "2026-12-24",
+                  slot: "morning",
+                },
+              ],
+            });
+          }
+          if (u.endsWith("/opt-out") && init?.method === "POST") {
+            optOutPosts += 1;
+            return jsonResp({ ok: true });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    const start = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_DUP_1", tms_api_key: "k-dup" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    await handleEvalMessage(
+      start.conversation_id,
+      { text: "Deliver tomorrow morning please" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+
+    // Concurrent "Yes" requests: one succeeds (and reconciles lost 504), the other gets 409
+    const [r1, r2] = await Promise.all([
+      handleEvalMessage(
+        start.conversation_id,
+        { text: "Yes" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      ),
+      handleEvalMessage(
+        start.conversation_id,
+        { text: "Yes" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      ),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    const postsAfterConcurrent = reattemptPosts;
+
+    // Customer says "Yes" a second time sequentially -> no extra TMS write
+    const r3 = await handleEvalMessage(
+      start.conversation_id,
+      { text: "Yes" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+    expect(r3.status).toBe(200);
+    expect(reattemptPosts).toBe(postsAfterConcurrent);
+
+    // STOP still works even after RESOLVED!
+    const stopRes = await handleEvalMessage(
+      start.conversation_id,
+      { text: "STOP" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+    const stopJson = (await stopRes.json()) as { messages: Array<{ text: string }> };
+    expect(optOutPosts).toBe(1);
+    expect(stopJson.messages).toHaveLength(1);
+
+    // After STOP, send nothing more
+    const afterStopRes = await handleEvalMessage(
+      start.conversation_id,
+      { text: "Hello?" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+    const afterStopJson = (await afterStopRes.json()) as { messages: Array<{ text: string }> };
+    expect(afterStopJson.messages).toEqual([]);
+  });
+
+  it("hands over to desk and releases lock when TMS write fails", async () => {
+    const db = createInMemorySupabase();
+    const fixedNow = () => new Date("2026-12-23T06:00:00.000Z");
+    const ndr = makeNdr({ awb: "DLV_FAIL_1", reason_code: "COD_NOT_READY" });
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        maxRetries: 0,
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("/v1/ndr?awb=")) {
+            return jsonResp({ events: [ndr], next_page: null });
+          }
+          if (u.endsWith("/payment-mode") && init?.method === "POST") {
+            return jsonResp({ error: "bad" }, 500);
+          }
+          if (u.endsWith("/v1/shipments/DLV_FAIL_1")) {
+            return jsonResp({ awb: "DLV_FAIL_1", status: "open", timeline: [] });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    const start = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_FAIL_1", tms_api_key: "k-fail" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    await handleEvalMessage(
+      start.conversation_id,
+      { text: "Send me a UPI link" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+    const res = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Yes" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    // Must never tell customer it succeeded; must hand over to desk
+    expect(res.messages[0].text.toLowerCase()).toContain("support team");
+    // Lock must be released after failure
+    expect(db.tables.conversations[0].locked_until).toBeNull();
+  });
+
+  it("never messages a customer again across a different order after STOP", async () => {
+    const db = createInMemorySupabase();
+    const ndr1 = makeNdr({
+      awb: "DLV_STOP_1",
+      ndr_id: "NDR_STOP_1",
+      customer: { name: "E", phone: "9811112222", preferred_language: "en" },
+    });
+    const ndr2 = makeNdr({
+      awb: "DLV_STOP_2",
+      ndr_id: "NDR_STOP_2",
+      customer: { name: "E", phone: "9811112222", preferred_language: "en" },
+    });
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("awb=DLV_STOP_1")) return jsonResp({ events: [ndr1], next_page: null });
+          if (u.includes("awb=DLV_STOP_2")) return jsonResp({ events: [ndr2], next_page: null });
+          if (u.endsWith("/opt-out") && init?.method === "POST") return jsonResp({ ok: true });
+          return jsonResp({}, 404);
+        },
+      });
+
+    const c1 = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_STOP_1", tms_api_key: "k-stop" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(c1.messages).toHaveLength(1);
+
+    await handleEvalMessage(
+      c1.conversation_id,
+      { text: "STOP" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+
+    // New order for the SAME customer phone must send 0 messages
+    const c2 = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_STOP_2", tms_api_key: "k-stop" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(c2.messages).toEqual([]);
+
+    const m2 = await (
+      await handleEvalMessage(
+        c2.conversation_id,
+        { text: "Hello?" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(m2.messages).toEqual([]);
+  });
+
+  it("never sends phone numbers or addresses to the LLM even when GEMINI_API_KEY is set", async () => {
+    const { classifyIntentWithLlm } = await import("@/lib/agent/llm-fallback");
+    process.env.GEMINI_API_KEY = "dummy-gemini-key";
+    const originalFetch = globalThis.fetch;
+    let llmFetchCalled = false;
+    globalThis.fetch = (async () => {
+      llmFetchCalled = true;
+      return jsonResp({});
+    }) as typeof fetch;
+
+    try {
+      expect(await classifyIntentWithLlm("call me at +91 98765-43210")).toEqual({
+        type: "unknown",
+      });
+      expect(await classifyIntentWithLlm("adrs: flatt 12b, nr metro")).toEqual({
+        type: "unknown",
+      });
+      expect(llmFetchCalled).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete process.env.GEMINI_API_KEY;
+    }
+  });
+
+  it("applies brand settings (formal tone, allowed languages, allowed actions)", async () => {
+    const { getBrandSettings, isActionAllowed, resolveBrandLanguage } =
+      await import("@/lib/agent/brand-settings");
+    const { getOpeningReply } = await import("@/lib/agent/state-machine");
+
+    const wakefit = getBrandSettings("Wakefit");
+    expect(wakefit.tone).toBe("formal");
+    expect(getOpeningReply("CUSTOMER_NOT_REACHABLE", "en", "Wakefit")).toMatch(
+      /^Hello,/
+    );
+    expect(isActionAllowed("prepaid", wakefit)).toBe(true);
+    expect(resolveBrandLanguage("hinglish", wakefit)).toBe("hinglish");
+  });
+
+  it("answers 'when is my delivery?' with booked date & slot without handover, and logs TMS write result in timeline", async () => {
+    const db = createInMemorySupabase();
+    const fixedNow = () => new Date("2026-12-23T06:00:00.000Z"); // Wed IST
+    const ndr = makeNdr({
+      awb: "DLV_WHEN_1",
+      reason_code: "CUSTOMER_NOT_REACHABLE",
+      customer: { name: "F", phone: "9876543299", preferred_language: "en" },
+    });
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("/v1/ndr?awb=")) return jsonResp({ events: [ndr], next_page: null });
+          if (u.endsWith("/reattempt") && init?.method === "POST") return jsonResp({ ok: true });
+          return jsonResp({}, 404);
+        },
+      });
+
+    const start = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_WHEN_1", tms_api_key: "k-when" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    await handleEvalMessage(
+      start.conversation_id,
+      { text: "Deliver tomorrow morning please" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+    await handleEvalMessage(
+      start.conversation_id,
+      { text: "Yes" },
+      { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+    );
+
+    // Ask "when is my delivery?"
+    const askRes = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "when is my delivery?" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    expect(askRes.messages[0].text).toBe(
+      "Your delivery is booked for 2026-12-24 (morning)."
+    );
+    expect(db.tables.conversations[0].state).toBe("RESOLVED");
+
+    const tmsEvent = db.tables.timeline_events.find(
+      (e) => e.event_type === "tms_reattempt"
+    );
+    expect((tmsEvent?.payload as Record<string, unknown>)?.result).toBe("success");
+  });
+});
