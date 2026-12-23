@@ -86,8 +86,9 @@ export async function POST(
   }
 
   try {
-    // If an ops agent has taken over, save the customer message without bot auto-reply
-    if (conv.taken_over_by || conv.state === "HANDOVER") {
+    // Only stay silent when a human ops agent has actually taken over;
+    // if state is HANDOVER with no human takeover, the bot still handles clear requests.
+    if (conv.taken_over_by) {
       await supabase.from("messages").insert({
         conversation_id: id,
         sender: "customer",

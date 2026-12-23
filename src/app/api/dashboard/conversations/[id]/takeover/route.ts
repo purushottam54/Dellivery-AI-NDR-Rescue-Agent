@@ -14,6 +14,16 @@ export async function POST(
   const { id } = await context.params;
   const supabase = createServerSupabaseClient();
 
+  const { data: existing } = await supabase
+    .from("conversations")
+    .select("id, taken_over_by")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (!existing) {
+    return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+  }
+
   const { data: conv, error } = await supabase
     .from("conversations")
     .update({
@@ -30,12 +40,15 @@ export async function POST(
     return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
   }
 
-  await supabase.from("timeline_events").insert({
-    shipment_id: conv.shipment_id,
-    awb: conv.awb,
-    event_type: "ops_takeover",
-    payload: { agent: session.name },
-  });
+  // Log takeover only once (when transitioning from no owner to taken over)
+  if (!existing.taken_over_by) {
+    await supabase.from("timeline_events").insert({
+      shipment_id: conv.shipment_id,
+      awb: conv.awb,
+      event_type: "ops_takeover",
+      payload: { agent: session.name },
+    });
+  }
 
   return NextResponse.json({ ok: true, conversation: conv });
 }

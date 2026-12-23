@@ -79,4 +79,5 @@ export type ClassifiedIntent =
   | { type: "rto"; neverOrdered: boolean }
   | { type: "delivery_status_query" }
   | { type: "unsupported_language" }
+  | { type: "switch_language"; language: Language }
   | { type: "unknown" };

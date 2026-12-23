@@ -910,4 +910,86 @@ describe("Eval API E2E", () => {
       }
     }
   });
+
+  it("switches language on 'in english', 'hindi me', 'tamil please' and handles clear requests even in HANDOVER without human takeover", async () => {
+    const db = createInMemorySupabase();
+    const fixedNow = () => new Date("2026-12-23T18:45:00.000Z"); // Thu 24 Dec 00:15 IST
+    const ndr = makeNdr({
+      awb: "DLV_LANG_HO",
+      reason_code: "CUSTOMER_NOT_REACHABLE",
+      customer: { name: "J", phone: "9876543266", preferred_language: "en" },
+    });
+
+    let wrote = false;
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("/v1/ndr?awb=")) return jsonResp({ events: [ndr], next_page: null });
+          if (u.endsWith("/reattempt") && init?.method === "POST") {
+            wrote = true;
+            return jsonResp({ ok: true });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    const start = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_LANG_HO", tms_api_key: "k-lang-ho" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    const hiSwitch = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "hindi me" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(hiSwitch.messages[0].text).toContain("नमस्ते");
+
+    const taSwitch = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "tamil please" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(taSwitch.messages[0].text).toContain("தயவுசெய்து");
+
+    const enSwitch = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "in english" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(enSwitch.messages[0].text).toContain("Could you please clarify");
+
+    // Simulate HANDOVER without human takeover
+    db.tables.conversations[0].state = "HANDOVER";
+    db.tables.conversations[0].status = "handover";
+
+    const bookAsk = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Deliver tomorrow morning" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(bookAsk.messages[0].text).toContain("2026-12-25 (morning)");
+
+    const bookYes = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Yes" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(bookYes.messages[0].text).toContain("Done!");
+    expect(wrote).toBe(true);
+  });
 });

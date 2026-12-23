@@ -14,11 +14,55 @@ export function normalizeLanguage(lang: string | null | undefined): Language {
 }
 
 /**
+ * Detects explicit requests to switch to a supported language
+ * (e.g. "in english", "hindi me", "tamil please").
+ */
+export function parseLanguageSwitch(text: string): Language | null {
+  const t = text.trim();
+  const lower = t.toLowerCase();
+
+  if (
+    /\b(in\s+english|english\s+(please|pls|mein|me)|speak\s+(in\s+)?english|talk\s+in\s+english)\b/i.test(
+      lower
+    )
+  ) {
+    return "en";
+  }
+  if (
+    /\b(in\s+hinglish|hinglish\s+(please|pls|mein|me)|speak\s+(in\s+)?hinglish)\b/i.test(
+      lower
+    )
+  ) {
+    return "hinglish";
+  }
+  if (
+    /\b(in\s+hindi|hindi\s+(please|pls|mein|me|batao|bolo)|speak\s+(in\s+)?hindi)\b/i.test(
+      lower
+    ) ||
+    /हिंदी\s*(में|प्लीज)?/.test(t)
+  ) {
+    return "hi";
+  }
+  if (
+    /\b(in\s+tamil|tamil\s+(please|pls|mein|me)|speak\s+(in\s+)?tamil)\b/i.test(
+      lower
+    ) ||
+    /தமிழ்|தமிழில்/.test(t)
+  ) {
+    return "ta";
+  }
+  return null;
+}
+
+/**
  * Detects the language of an incoming customer message so replies match
  * what the customer actually types (e.g. Hinglish gets Hinglish).
  * Returns null for short ambiguous inputs like "yes", "ok", "STOP", or "560038".
  */
 export function detectMessageLanguage(text: string): Language | null {
+  const explicit = parseLanguageSwitch(text);
+  if (explicit) return explicit;
+
   const t = text.trim();
   if (!t) return null;
 
@@ -409,6 +453,12 @@ export function parseIntentDeterministic(
     if (parsed.line1 || parsed.rawPincode || parsed.pincode) {
       return { type: "address_update", ...parsed };
     }
+  }
+
+  // Explicit supported language switch ("in english", "hindi me", "tamil please")
+  const langSwitch = parseLanguageSwitch(t);
+  if (langSwitch) {
+    return { type: "switch_language", language: langSwitch };
   }
 
   // Unsupported language requests (e.g. Marathi, Telugu, Kannada, Bengali, etc.)

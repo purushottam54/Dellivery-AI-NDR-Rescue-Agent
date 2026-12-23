@@ -385,6 +385,34 @@ export async function processCustomerTurn(
     intent = await classifyIntentWithLlm(text);
   }
 
+  // Handle explicit supported language switch ("in english", "hindi me", "tamil please")
+  if (intent.type === "switch_language") {
+    const switchedLang = resolveBrandLanguage(intent.language, settings);
+    const question =
+      conversation.state === "AWAITING_CONFIRMATION" &&
+      conversation.pending_action &&
+      conversation.pending_payload
+        ? getConfirmTemplate(
+            switchedLang,
+            conversation.pending_action,
+            conversation.pending_payload
+          )
+        : conversation.turn_count === 0
+          ? getOpeningReply(shipment.reason_code, switchedLang, shipment.brand)
+          : TEMPLATES.askAgain[switchedLang];
+
+    return finish(
+      conversation.state,
+      question,
+      conversation.pending_action,
+      conversation.pending_payload,
+      {
+        event_type: "language_switched",
+        payload: { language: switchedLang },
+      }
+    );
+  }
+
   // Handle unsupported language request (reply once, then continue with delivery question)
   if (intent.type === "unsupported_language") {
     const { data: priorNotice } = await supabase

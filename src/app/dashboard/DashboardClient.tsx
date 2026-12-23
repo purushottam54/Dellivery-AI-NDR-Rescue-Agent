@@ -100,6 +100,8 @@ export default function DashboardClient({ userName }: { userName: string }) {
   const [langFilter, setLangFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [replyText, setReplyText] = useState("");
+  const [bookDate, setBookDate] = useState("");
+  const [bookSlot, setBookSlot] = useState<"morning" | "afternoon" | "evening">("morning");
   const [banner, setBanner] = useState("");
 
   const loadList = useCallback(async () => {
@@ -158,6 +160,35 @@ export default function DashboardClient({ userName }: { userName: string }) {
       setBanner(`Taken over by ${userName}`);
       await Promise.all([loadList(), loadDetail(selectedId)]);
     }
+  }
+
+  async function handleReturnToBot() {
+    if (!selectedId) return;
+    const res = await fetch(
+      `/api/dashboard/conversations/${selectedId}/return-to-bot`,
+      { method: "POST" }
+    );
+    if (res.ok) {
+      setBanner("Returned conversation to bot");
+      await Promise.all([loadList(), loadDetail(selectedId)]);
+    }
+  }
+
+  async function handleBookForCustomer(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedId || !bookDate) return;
+    const res = await fetch(`/api/dashboard/conversations/${selectedId}/book`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date: bookDate, slot: bookSlot }),
+    });
+    const data = (await res.json()) as { error?: string; confirmation?: string };
+    if (!res.ok) {
+      setBanner(data.error ?? "Booking failed");
+      return;
+    }
+    setBanner(`Booked ${bookDate} (${bookSlot}) and sent confirmation`);
+    await Promise.all([loadList(), loadDetail(selectedId)]);
   }
 
   async function handleSendReply(e: FormEvent) {
@@ -535,24 +566,44 @@ export default function DashboardClient({ userName }: { userName: string }) {
                     COD: INR {detail.shipment?.cod_amount ?? 0} · State: {detail.conversation.state}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleTakeover()}
-                  style={{
-                    background: "#0369a1",
-                    color: "#fff",
-                    border: "none",
-                    borderRadius: 8,
-                    padding: "0.5rem 0.9rem",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    fontSize: "0.85rem",
-                  }}
-                >
-                  {detail.conversation.taken_over_by
-                    ? `Taken over (${detail.conversation.taken_over_by})`
-                    : "Take Over"}
-                </button>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => void handleTakeover()}
+                    style={{
+                      background: "#0369a1",
+                      color: "#fff",
+                      border: "none",
+                      borderRadius: 8,
+                      padding: "0.5rem 0.9rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      fontSize: "0.85rem",
+                    }}
+                  >
+                    {detail.conversation.taken_over_by
+                      ? `Taken over (${detail.conversation.taken_over_by})`
+                      : "Take Over"}
+                  </button>
+                  {detail.conversation.taken_over_by && (
+                    <button
+                      type="button"
+                      onClick={() => void handleReturnToBot()}
+                      style={{
+                        background: "#0f766e",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 8,
+                        padding: "0.5rem 0.9rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontSize: "0.85rem",
+                      }}
+                    >
+                      Return to bot
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div
@@ -640,6 +691,59 @@ export default function DashboardClient({ userName }: { userName: string }) {
                       }}
                     >
                       Send
+                    </button>
+                  </form>
+
+                  {/* Book for customer (staff) */}
+                  <form
+                    onSubmit={handleBookForCustomer}
+                    style={{
+                      display: "flex",
+                      gap: 8,
+                      alignItems: "center",
+                      padding: "0.6rem 0.75rem",
+                      background: "#f1f5f9",
+                      borderRadius: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span style={{ fontSize: "0.8rem", fontWeight: 600 }}>
+                      Book for customer:
+                    </span>
+                    <input
+                      type="date"
+                      value={bookDate}
+                      onChange={(e) => setBookDate(e.target.value)}
+                      disabled={detail.conversation.state === "OPTED_OUT"}
+                      style={{ padding: "0.35rem 0.5rem", borderRadius: 6, border: "1px solid #cbd5e1" }}
+                    />
+                    <select
+                      value={bookSlot}
+                      onChange={(e) =>
+                        setBookSlot(e.target.value as "morning" | "afternoon" | "evening")
+                      }
+                      disabled={detail.conversation.state === "OPTED_OUT"}
+                      style={{ padding: "0.35rem 0.5rem", borderRadius: 6, border: "1px solid #cbd5e1" }}
+                    >
+                      <option value="morning">morning</option>
+                      <option value="afternoon">afternoon</option>
+                      <option value="evening">evening</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={detail.conversation.state === "OPTED_OUT" || !bookDate}
+                      style={{
+                        background: "#1d4ed8",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 6,
+                        padding: "0.4rem 0.8rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontSize: "0.82rem",
+                      }}
+                    >
+                      Book & Confirm
                     </button>
                   </form>
                 </div>
