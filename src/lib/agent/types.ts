@@ -78,4 +78,5 @@ export type ClassifiedIntent =
   | { type: "prepaid" }
   | { type: "rto"; neverOrdered: boolean }
   | { type: "delivery_status_query" }
+  | { type: "unsupported_language" }
   | { type: "unknown" };

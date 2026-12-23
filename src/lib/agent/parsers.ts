@@ -285,6 +285,16 @@ export function parseIntentDeterministic(text: string): ClassifiedIntent {
     }
   }
 
+  // Unsupported language requests (e.g. Marathi, Telugu, Kannada, Bengali, etc.)
+  if (
+    /\b(marathi|telugu|kannada|bengali|bangla|gujarati|malayalam|punjabi|odia|oriya|urdu|assamese|french|spanish)\b/i.test(
+      lower
+    ) ||
+    /(मराठी|తెలుగు|ಕನ್ನಡ|বাংলা|ગુજરાતી|മലയാളം|ਪੰਜਾਬੀ)/.test(t)
+  ) {
+    return { type: "unsupported_language" };
+  }
+
   // Delivery status / "when is my delivery?" query
   if (
     /\b(when\s+is\s+my\s+delivery|when\s+will\s+(it|my\s+order|delivery)\s+(arrive|come)|delivery\s+(kab|date|status)|kab\s+(aayega|ayega|milega|hogi))\b/i.test(

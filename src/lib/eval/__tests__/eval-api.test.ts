@@ -681,4 +681,56 @@ describe("Eval API E2E", () => {
     );
     expect((tmsEvent?.payload as Record<string, unknown>)?.result).toBe("success");
   });
+
+  it("replies once for an unsupported language like Marathi and continues with the delivery question", async () => {
+    const db = createInMemorySupabase();
+    const ndr = makeNdr({
+      awb: "DLV_MR_1",
+      reason_code: "CUSTOMER_NOT_REACHABLE",
+      customer: { name: "G", phone: "9876543288", preferred_language: "en" },
+    });
+
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url) => {
+          if (String(url).includes("/v1/ndr?awb=")) {
+            return jsonResp({ events: [ndr], next_page: null });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    const start = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_MR_1", tms_api_key: "k-mr" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+
+    // First Marathi request -> notice + delivery question
+    const r1 = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Can we talk in Marathi?" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(r1.messages).toHaveLength(2);
+    expect(r1.messages[0].text).toBe(
+      "I can help in English, Hindi, Hinglish or Tamil."
+    );
+    expect(r1.messages[1].text.length).toBeGreaterThan(10);
+
+    // Second Marathi request -> only delivery question, no repeated notice
+    const r2 = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Marathi please" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(r2.messages).toHaveLength(1);
+    expect(r2.messages[0].text).not.toContain("I can help in English");
+  });
 });

@@ -264,15 +264,21 @@ export async function processCustomerTurn(
     }),
   ]);
 
-  // Helper to persist agent reply, timeline event, and updated conversation state in parallel
+  // Helper to persist agent reply (1 or more bubbles), timeline event, and updated state in parallel
   const finish = async (
     nextState: ConversationState,
-    reply: string | null,
+    reply: string | string[] | null,
     pendingAction: PendingAction | null = conversation.pending_action,
     pendingPayload: PendingPayload | null = conversation.pending_payload,
     timelineEvent?: { event_type: string; payload: Record<string, unknown> }
   ): Promise<TurnResult> => {
     const status = mapStateToDbStatus(nextState);
+    const repliesList = Array.isArray(reply)
+      ? reply.filter(Boolean)
+      : reply
+        ? [reply]
+        : [];
+
     const ops: Array<PromiseLike<unknown>> = [
       supabase
         .from("conversations")
@@ -292,13 +298,15 @@ export async function processCustomerTurn(
         .eq("id", conversation.id),
     ];
 
-    if (reply) {
+    if (repliesList.length > 0) {
       ops.push(
-        supabase.from("messages").insert({
-          conversation_id: conversation.id,
-          sender: "agent",
-          body: reply,
-        })
+        supabase.from("messages").insert(
+          repliesList.map((body) => ({
+            conversation_id: conversation.id,
+            sender: "agent",
+            body,
+          }))
+        )
       );
     }
 
@@ -316,7 +324,7 @@ export async function processCustomerTurn(
     await Promise.all(ops);
 
     return {
-      replies: reply ? [reply] : [],
+      replies: repliesList,
       state: nextState,
       status,
     };
@@ -371,6 +379,39 @@ export async function processCustomerTurn(
     !containsPii(text)
   ) {
     intent = await classifyIntentWithLlm(text);
+  }
+
+  // Handle unsupported language request (reply once, then continue with delivery question)
+  if (intent.type === "unsupported_language") {
+    const { data: priorNotice } = await supabase
+      .from("timeline_events")
+      .select("id")
+      .eq("shipment_id", shipment.id)
+      .eq("event_type", "unsupported_language_notified")
+      .maybeSingle();
+
+    const deliveryQuestion =
+      conversation.turn_count === 0
+        ? getOpeningReply(shipment.reason_code, lang, shipment.brand)
+        : TEMPLATES.askAgain[lang];
+
+    if (!priorNotice) {
+      return finish(
+        conversation.state,
+        [
+          "I can help in English, Hindi, Hinglish or Tamil.",
+          deliveryQuestion,
+        ],
+        conversation.pending_action,
+        conversation.pending_payload,
+        {
+          event_type: "unsupported_language_notified",
+          payload: { supported: ["en", "hi", "hinglish", "ta"] },
+        }
+      );
+    }
+
+    return finish(conversation.state, deliveryQuestion);
   }
 
   // Handle "when is my delivery?" -> reply with booked date and slot (no handover)
