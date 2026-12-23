@@ -733,4 +733,80 @@ describe("Eval API E2E", () => {
     expect(r2.messages).toHaveLength(1);
     expect(r2.messages[0].text).not.toContain("I can help in English");
   });
+
+  it("replaces old date when customer corrects it before confirming, and explains invalid Sunday/out-of-range dates", async () => {
+    const db = createInMemorySupabase();
+    // Fixed IST: Thursday 24 Dec 2026, 00:15 IST
+    const fixedNow = () => new Date("2026-12-23T18:45:00.000Z");
+    const ndr = makeNdr({
+      awb: "DLV_DATE_FIX",
+      reason_code: "CUSTOMER_NOT_REACHABLE",
+      customer: { name: "H", phone: "9876543277", preferred_language: "en" },
+    });
+
+    let writtenBody: Record<string, unknown> | null = null;
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("/v1/ndr?awb=")) return jsonResp({ events: [ndr], next_page: null });
+          if (u.endsWith("/reattempt") && init?.method === "POST") {
+            writtenBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+            return jsonResp({ ok: true });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    const start = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_DATE_FIX", tms_api_key: "k-date" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+
+    // 1. Try Sunday -> explains why and lists valid dates
+    const sunRes = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "27-12-2026 morning" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(sunRes.messages[0].text).toContain("Sundays");
+    expect(sunRes.messages[0].text).toContain("2026-12-24");
+    expect(sunRes.messages[0].text).toContain("2026-12-26");
+
+    // 2. Book tomorrow morning (2026-12-25)
+    const tmrRes = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Deliver tomorrow morning" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(tmrRes.messages[0].text).toContain("2026-12-25 (morning)");
+
+    // 3. Before confirming, correct date to "26 Dec" (without repeating slot)
+    const fixRes = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Actually 26 Dec" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(fixRes.messages[0].text).toContain("2026-12-26 (morning)");
+
+    // 4. Confirm -> writes 2026-12-26 (morning) to TMS
+    const doneRes = await (
+      await handleEvalMessage(
+        start.conversation_id,
+        { text: "Yes" },
+        { supabase: db.client, createTmsClient: createTms, now: fixedNow }
+      )
+    ).json();
+    expect(doneRes.messages[0].text).toContain("Done!");
+    expect(writtenBody).toEqual({ date: "2026-12-26", slot: "morning" });
+  });
 });

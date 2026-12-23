@@ -1,4 +1,5 @@
 import type { NdrReasonCode } from "@/lib/tms/types";
+import type { IstDateInfo } from "./dates";
 import type { Language, PendingAction, PendingPayload } from "./types";
 
 const OPENING_TEMPLATES: Record<Language, Record<string, string>> = {
@@ -230,6 +231,34 @@ export function getBookedSlotTemplate(
     hinglish: `Aapki delivery ${date} (${slot}) ke liye book ho chuki hai.`,
     hi: `आपकी डिलीवरी ${date} (${slot}) के लिए बुक हो चुकी है।`,
     ta: `உங்கள் டெலிவரி ${date} (${slot}) அன்று பதிவு செய்யப்பட்டுள்ளது.`,
+  };
+  return map[language];
+}
+
+export function getInvalidDateTemplate(
+  language: Language,
+  reason: "sunday" | "out_of_range",
+  validDates: IstDateInfo[]
+): string {
+  const listStr = validDates
+    .map((d) => `${d.dateStr} (${d.dayNameShort})`)
+    .join(", ");
+
+  if (reason === "sunday") {
+    const map: Record<Language, string> = {
+      en: `We do not deliver on Sundays. Valid dates: ${listStr}. Please pick one with a slot (morning, afternoon, or evening).`,
+      hinglish: `Sunday ko delivery nahi hoti. Valid dates: ${listStr}. Kripya inmein se koi din aur slot (subah, dopahar, shaam) batayein.`,
+      hi: `रविवार को डिलीवरी नहीं होती है। उपलब्ध तिथियाँ: ${listStr}। कृपया इनमें से कोई दिन और समय (सुबह, दोपहर, शाम) चुनें।`,
+      ta: `ஞாயிற்றுக்கிழமை டெலிவரி இல்லை. கிடைக்கும் தேதிகள்: ${listStr}. இவற்றில் ஒரு நாளையும் நேரத்தையும் (காலை, மதியம், மாலை) தேர்ந்தெடுக்கவும்.`,
+    };
+    return map[language];
+  }
+
+  const map: Record<Language, string> = {
+    en: `We can only schedule from today up to 3 days ahead (no Sundays). Valid dates: ${listStr}. Please pick one with a slot (morning, afternoon, or evening).`,
+    hinglish: `Delivery sirf aaj se 3 din ke andar (Sunday chhodkar) schedule ho sakti hai. Valid dates: ${listStr}. Kripya inmein se koi din aur slot batayein.`,
+    hi: `डिलीवरी केवल आज से 3 दिनों के भीतर (रविवार छोड़कर) शेड्यूल हो सकती है। उपलब्ध तिथियाँ: ${listStr}। कृपया इनमें से कोई दिन और समय चुनें।`,
+    ta: `இன்று முதல் 3 நாட்களுக்குள் (ஞாயிறு தவிர) மட்டுமே டெலிவரி பதிவு செய்ய முடியும். கிடைக்கும் தேதிகள்: ${listStr}.`,
   };
   return map[language];
 }

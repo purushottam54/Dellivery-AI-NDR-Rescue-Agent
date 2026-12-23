@@ -1,4 +1,5 @@
 import type { DeliverySlot } from "@/lib/tms/types";
+import { diffIstDays, getIstDate } from "./dates";
 import type { ClassifiedIntent, Language } from "./types";
 
 /**
@@ -188,22 +189,144 @@ export function parseConfirmation(text: string): "yes" | "no" | null {
   return null;
 }
 
-function extractDayOffset(t: string): number | undefined {
+const MONTH_MAP: Record<string, number> = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+const WORD_NUM_MAP: Record<string, number> = {
+  one: 1, ek: 1, "एक": 1, "ஒன்று": 1,
+  two: 2, do: 2, "दो": 2, "இரண்டு": 2,
+  three: 3, teen: 3, "तीन": 3, "மூன்று": 3,
+  four: 4, char: 4, chaar: 4, "चार": 4, "நான்கு": 4,
+  five: 5, paanch: 5, panch: 5, "पांच": 5, "पाँच": 5, "ஐந்து": 5,
+};
+
+const WEEKDAY_PATTERNS: Array<{ day: number; re: RegExp }> = [
+  { day: 0, re: /\b(sunday|sun|ravivar|raviwar|itwaar)\b|(रविवार|ஞாயிறு)/i },
+  { day: 1, re: /\b(monday|mon|somvar|somwar)\b|(सोमवार|திங்கள்)/i },
+  { day: 2, re: /\b(tuesday|tue|tues|mangalvar|mangalwar)\b|(मंगलवार|செவ்வாய்)/i },
+  { day: 3, re: /\b(wednesday|wed|budhvar|budhwar)\b|(बुधवार|புதன்)/i },
+  { day: 4, re: /\b(thursday|thu|thurs|guruvar|guruwar|veervar)\b|(गुरुवार|வியாழன்)/i },
+  { day: 5, re: /\b(friday|fri|shukravar|shukrawar)\b|(शुक्रवार|வெள்ளி)/i },
+  { day: 6, re: /\b(saturday|sat|shanivar|shaniwar)\b|(शनिवार|சனி)/i },
+];
+
+export function extractDayOffset(
+  rawText: string,
+  baseDate: Date = new Date()
+): number | undefined {
+  const t = rawText.toLowerCase();
+
+  // 1. Relative phrases: "after two days", "in 2 days", "do din baad", Hindi/Tamil
+  const relMatch =
+    t.match(/\b(?:after|in)\s+(\d+|one|two|three|four|five)\s+days?\b/i) ??
+    t.match(/\b(\d+|ek|do|teen|char|chaar|paanch|panch)\s+din\s+(?:baad|ke\s+baad)\b/i) ??
+    rawText.match(/(\d+|एक|दो|तीन|चार|पांच|पाँच)\s*दिन\s*बाद/) ??
+    rawText.match(/(\d+|ஒன்று|இரண்டு|மூன்று|நான்கு|ஐந்து)\s*நாட்கள்\s*கழித்து/);
+
+  if (relMatch && relMatch[1]) {
+    const token = relMatch[1].toLowerCase();
+    const n = /^\d+$/.test(token) ? Number(token) : WORD_NUM_MAP[token];
+    if (n !== undefined && Number.isFinite(n)) return n;
+  }
+
+  // 2. Explicit DD-MM-YYYY or DD/MM/YYYY
+  const dmyFull = rawText.match(/\b(0?[1-9]|[12]\d|3[01])[-/](0?[1-9]|1[0-2])[-/](20\d{2})\b/);
+  if (dmyFull) {
+    return diffIstDays(baseDate, Number(dmyFull[3]), Number(dmyFull[2]), Number(dmyFull[1]));
+  }
+
+  // 3. Explicit YYYY-MM-DD
+  const ymdFull = rawText.match(/\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/);
+  if (ymdFull) {
+    return diffIstDays(baseDate, Number(ymdFull[1]), Number(ymdFull[2]), Number(ymdFull[3]));
+  }
+
+  // 4. Explicit DD/MM or DD-MM (without year)
+  const dmShort = rawText.match(/\b(0?[1-9]|[12]\d|3[01])[-/](0?[1-9]|1[0-2])\b/);
+  if (dmShort) {
+    const today = getIstDate(baseDate, 0);
+    const d = Number(dmShort[1]);
+    const m = Number(dmShort[2]);
+    let year = today.year;
+    if (m < today.month || (m === today.month && d < today.day - 180)) {
+      year += 1;
+    }
+    return diffIstDays(baseDate, year, m, d);
+  }
+
+  // 5. "26 Dec" or "Dec 26"
+  const monthNames = Object.keys(MONTH_MAP).join("|");
+  const dMonth = rawText.match(new RegExp(`\\b(0?[1-9]|[12]\\d|3[01])\\s+(${monthNames})\\b`, "i"));
+  const monthD = rawText.match(new RegExp(`\\b(${monthNames})\\s+(0?[1-9]|[12]\\d|3[01])\\b`, "i"));
+  if (dMonth || monthD) {
+    const today = getIstDate(baseDate, 0);
+    const d = Number(dMonth ? dMonth[1] : monthD![2]);
+    const mStr = (dMonth ? dMonth[2] : monthD![1]).toLowerCase();
+    const m = MONTH_MAP[mStr];
+    let year = today.year;
+    if (m < today.month || (m === today.month && d < today.day - 180)) {
+      year += 1;
+    }
+    return diffIstDays(baseDate, year, m, d);
+  }
+
+  // 6. "26 tarikh" / "26 tareekh" / "26 तारीख" / "26 தேதி"
+  const tarikh =
+    rawText.match(/\b(0?[1-9]|[12]\d|3[01])\s*(?:tarikh|tareekh)\b/i) ??
+    rawText.match(/(0?[1-9]|[12]\d|3[01])\s*(?:तारीख|தேதி)/);
+  if (tarikh) {
+    const today = getIstDate(baseDate, 0);
+    const d = Number(tarikh[1]);
+    let year = today.year;
+    let month = today.month;
+    if (d < today.day) {
+      month += 1;
+      if (month > 12) {
+        month = 1;
+        year += 1;
+      }
+    }
+    return diffIstDays(baseDate, year, month, d);
+  }
+
+  // 7. Standard relative words (en, hinglish, hi, ta)
   if (
     /\b(day\s+afte?r\s+to?m(or?r?ow|rw|w)|parso|parson)\b/i.test(t) ||
-    /परसों|நாளை\s*மறுநாள்/.test(t)
+    /परसों|நாளை\s*மறுநாள்/.test(rawText)
   ) {
     return 2;
   }
   if (
     /\b(to?m+or+o+w|tommorow|tmrw|tmw|kal)\b/i.test(t) ||
-    /कल|(?<!மறு)நாளை(?!\s*மறுநாள்)/.test(t)
+    /कल|(?<!மறு)நாளை(?!\s*மறுநாள்)/.test(rawText)
   ) {
     return 1;
   }
-  if (/\b(today|tdy|aaj)\b/i.test(t) || /आज|இன்று/.test(t)) {
+  if (/\b(today|tdy|aaj)\b/i.test(t) || /आज|இன்று/.test(rawText)) {
     return 0;
   }
+
+  // 8. Weekday names
+  for (const w of WEEKDAY_PATTERNS) {
+    if (w.re.test(rawText)) {
+      const today = getIstDate(baseDate, 0);
+      const diff = (w.day - today.dayOfWeek + 7) % 7;
+      return diff === 0 ? 0 : diff;
+    }
+  }
+
   return undefined;
 }
 
@@ -227,7 +350,10 @@ function extractSlot(t: string): DeliverySlot | undefined {
  * Deterministic intent classifier across en, hinglish, hi, ta.
  * Runs after STOP & abuse checks; never sends PII to any LLM.
  */
-export function parseIntentDeterministic(text: string): ClassifiedIntent {
+export function parseIntentDeterministic(
+  text: string,
+  baseDate: Date = new Date()
+): ClassifiedIntent {
   if (isStopMessage(text)) return { type: "opt_out" };
   if (isAbuseMessage(text)) return { type: "abuse" };
 
@@ -316,7 +442,7 @@ export function parseIntentDeterministic(text: string): ClassifiedIntent {
   }
 
   // Re-attempt date & slot
-  const dayOffset = extractDayOffset(lower);
+  const dayOffset = extractDayOffset(t, baseDate);
   const slot = extractSlot(lower);
   if (dayOffset !== undefined && slot !== undefined) {
     return { type: "reattempt", dayOffset, slot };

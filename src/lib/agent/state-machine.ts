@@ -20,6 +20,7 @@ import {
 import {
   getBookedSlotTemplate,
   getConfirmTemplate,
+  getInvalidDateTemplate,
   getOpeningTemplate,
   TEMPLATES,
 } from "./templates";
@@ -370,7 +371,7 @@ export async function processCustomerTurn(
   }
 
   // 3. Deterministic intent classification (and strict PII / address-collection gate)
-  let intent = parseIntentDeterministic(text);
+  let intent = parseIntentDeterministic(text, now);
 
   const isCollectingAddress = conversation.state === "AWAITING_ADDRESS";
   if (
@@ -569,7 +570,12 @@ export async function processCustomerTurn(
     }
     const dateCheck = validateReattemptDay(intent.dayOffset, now);
     if (!dateCheck.valid) {
-      return finish("AWAITING_SLOT", TEMPLATES.invalidDate[lang], null, null);
+      return finish(
+        "AWAITING_SLOT",
+        getInvalidDateTemplate(lang, dateCheck.reason, dateCheck.validDates),
+        null,
+        null
+      );
     }
     const payload: ReattemptPendingPayload = {
       date: dateCheck.dateStr,
@@ -589,6 +595,46 @@ export async function processCustomerTurn(
   }
 
   if (intent.type === "reattempt_incomplete") {
+    // If customer is correcting just the date (or just the slot) before confirming,
+    // keep the other field from the pending reattempt payload and ask to confirm the new one.
+    const prev =
+      conversation.state === "AWAITING_CONFIRMATION" &&
+      conversation.pending_action === "reattempt"
+        ? (conversation.pending_payload as ReattemptPendingPayload | null)
+        : null;
+
+    const mergedDayOffset = intent.dayOffset ?? prev?.day_offset;
+    const mergedSlot = intent.slot ?? prev?.slot;
+
+    if (mergedDayOffset !== undefined) {
+      const dateCheck = validateReattemptDay(mergedDayOffset, now);
+      if (!dateCheck.valid) {
+        return finish(
+          "AWAITING_SLOT",
+          getInvalidDateTemplate(lang, dateCheck.reason, dateCheck.validDates),
+          null,
+          null
+        );
+      }
+      if (mergedSlot !== undefined) {
+        const payload: ReattemptPendingPayload = {
+          date: dateCheck.dateStr,
+          day_offset: mergedDayOffset,
+          slot: mergedSlot,
+        };
+        return finish(
+          "AWAITING_CONFIRMATION",
+          getConfirmTemplate(lang, "reattempt", payload),
+          "reattempt",
+          payload,
+          {
+            event_type: "confirmation_requested",
+            payload: { action: "reattempt", date: dateCheck.dateStr, slot: mergedSlot },
+          }
+        );
+      }
+    }
+
     return finish("AWAITING_SLOT", TEMPLATES.incompleteSlot[lang], null, null);
   }
 
