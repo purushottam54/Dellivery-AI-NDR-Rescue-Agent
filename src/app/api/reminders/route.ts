@@ -24,12 +24,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const minAgeParam = req.nextUrl.searchParams.get("minAgeMinutes");
-  const minAgeMinutes = minAgeParam !== null ? Number(minAgeParam) : 30;
+  const remParam = req.nextUrl.searchParams.get("reminderWaitMinutes") ?? req.nextUrl.searchParams.get("minAgeMinutes");
+  const hoParam = req.nextUrl.searchParams.get("handoverWaitMinutes");
+  const reminderWaitMinutes = remParam !== null ? Number(remParam) : undefined;
+  const handoverWaitMinutes = hoParam !== null ? Number(hoParam) : undefined;
 
   const supabase = createServerSupabaseClient();
   const result = await processNoReplyReminders(supabase, {
-    minAgeMinutes: Number.isFinite(minAgeMinutes) ? minAgeMinutes : 30,
+    reminderWaitMinutes:
+      reminderWaitMinutes !== undefined && Number.isFinite(reminderWaitMinutes)
+        ? reminderWaitMinutes
+        : undefined,
+    handoverWaitMinutes:
+      handoverWaitMinutes !== undefined && Number.isFinite(handoverWaitMinutes)
+        ? handoverWaitMinutes
+        : undefined,
   });
 
   return NextResponse.json({ ok: true, ...result });

@@ -227,8 +227,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Automatically process due no-reply reminders on each sync run
-    const reminders = await processNoReplyReminders(supabase, { minAgeMinutes: 30 });
+    // Automatically process due no-reply reminders using configured wait settings
+    const reminders = await processNoReplyReminders(supabase);
 
     const nextPageToSave = result.nextPage ?? 1;
     const newTotalSynced = previousTotal + result.events.length;
