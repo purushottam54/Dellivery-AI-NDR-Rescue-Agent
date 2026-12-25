@@ -169,4 +169,42 @@ describe("processNoReplyReminders", () => {
     expect(db.tables.conversations[0].status).toBe("handover");
     expect(db.tables.conversations[1].status).toBe("active"); // eval still untouched
   });
+
+  it("never sends two reminders to the same chat when two jobs run concurrently", async () => {
+    const t0 = new Date("2026-12-25T10:00:00.000Z");
+    const db = createReminderTestDb(
+      [
+        {
+          id: "conv-race",
+          shipment_id: "ship-race",
+          awb: "DLV_RACE",
+          language: "en",
+          status: "active",
+          state: "AWAITING_SLOT",
+          turn_count: 0,
+          reminder_sent_at: null,
+          is_eval: false,
+          created_at: t0.toISOString(),
+        },
+      ],
+      [{ id: "ship-race", customer_phone: "9876543299" }]
+    );
+
+    const runTime = new Date(t0.getTime() + 35 * 60_000);
+    const [resA, resB] = await Promise.all([
+      processNoReplyReminders(db.client, {
+        reminderWaitMinutes: 30,
+        handoverWaitMinutes: 60,
+        now: runTime,
+      }),
+      processNoReplyReminders(db.client, {
+        reminderWaitMinutes: 30,
+        handoverWaitMinutes: 60,
+        now: runTime,
+      }),
+    ]);
+
+    expect(resA.remindersSent + resB.remindersSent).toBe(1);
+    expect(db.tables.messages).toHaveLength(1);
+  });
 });

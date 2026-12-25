@@ -267,6 +267,8 @@ describe("Eval API E2E", () => {
       { supabase: db.client, createTmsClient: createTms }
     );
     const t2Json = (await t2.json()) as { messages: Array<{ text: string }> };
+    expect(t2Json.messages[0].text).toContain("House 14, 2nd Cross");
+    expect(t2Json.messages[0].text).toContain("SBI ATM");
     expect(t2Json.messages[0].text).toContain("560038");
 
     // Turn 3: confirm

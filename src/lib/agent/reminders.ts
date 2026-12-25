@@ -118,6 +118,24 @@ export async function processNoReplyReminders(
       }
     }
 
+    // Atomically claim this conversation BEFORE inserting the reminder message
+    // so two concurrent jobs can never send two reminders to the same chat.
+    const { data: claimed } = await supabase
+      .from("conversations")
+      .update({
+        status: "reminder_sent",
+        reminder_sent_at: now.toISOString(),
+        updated_at: now.toISOString(),
+      })
+      .eq("id", conv.id)
+      .eq("status", "active")
+      .is("reminder_sent_at", null)
+      .select("id");
+
+    if (!claimed || claimed.length === 0) {
+      continue;
+    }
+
     const lang = (conv.language as Language) ?? "en";
     const reminderText =
       TEMPLATES.noReplyReminder[lang] ?? TEMPLATES.noReplyReminder.en;
@@ -129,14 +147,6 @@ export async function processNoReplyReminders(
         body: reminderText,
         template_id: "no_reply_reminder",
       }),
-      supabase
-        .from("conversations")
-        .update({
-          status: "reminder_sent",
-          reminder_sent_at: now.toISOString(),
-          updated_at: now.toISOString(),
-        })
-        .eq("id", conv.id),
       supabase.from("timeline_events").insert({
         shipment_id: conv.shipment_id,
         awb: conv.awb,

@@ -86,10 +86,10 @@ export function getConfirmTemplate(
 
   if (action === "address_update" && "pincode" in payload) {
     const map: Record<Language, string> = {
-      en: `Please confirm your updated address (pincode ${payload.pincode}). Reply Yes to confirm.`,
-      hinglish: `Kripya apna updated address (pincode ${payload.pincode}) confirm karein. Confirm karne ke liye Haan likhein.`,
-      hi: `कृपया अपना नया पता (पिनकोड ${payload.pincode}) पुष्टि करें। पुष्टि के लिए हाँ लिखें।`,
-      ta: `உங்கள் புதிய முகவரியை (பின்கோடு ${payload.pincode}) உறுதிப்படுத்தவும். உறுதிப்படுத்த ஆம் எனப் பதிலளிக்கவும்.`,
+      en: `Please confirm your updated address: ${payload.line1}${payload.landmark ? `, near ${payload.landmark}` : ""}, pincode ${payload.pincode}. Reply Yes to confirm.`,
+      hinglish: `Kripya apna naya address confirm karein: ${payload.line1}${payload.landmark ? `, ${payload.landmark} ke paas` : ""}, pincode ${payload.pincode}. Confirm karne ke liye Haan likhein.`,
+      hi: `कृपया अपना नया पता पुष्टि करें: ${payload.line1}${payload.landmark ? `, ${payload.landmark} के पास` : ""}, पिनकोड ${payload.pincode}। पुष्टि के लिए हाँ लिखें।`,
+      ta: `உங்கள் புதிய முகவரியை உறுதிப்படுத்தவும்: ${payload.line1}${payload.landmark ? `, ${payload.landmark} அருகில்` : ""}, பின்கோடு ${payload.pincode}. உறுதிப்படுத்த ஆம் எனப் பதிலளிக்கவும்.`,
     };
     return map[language];
   }
