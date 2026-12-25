@@ -185,7 +185,7 @@ export function parseAddressMessage(text: string): {
   // Extract landmark if present
   let landmark: string | undefined;
   const landmarkPatterns = [
-    /(?:,\s*|\s+)near\s+([^,]+?)(?:,\s*(?:pincode|pin)\b|\s+\d{5,6}|$)/i,
+    /(?:,\s*|\s+)near\s+([^,]+?)(?:,\s*(?:pincode|pin)\b|,\s*\d{5,6}|\s+\d{5,6}|$)/i,
     /(?:,\s*|\s+)landmark\s+([^,]+?)(?:,\s*(?:pincode|pin)\b|,\s*\d{5,6}|\s+\d{5,6}|$)/i,
     /(?:,\s*|\s+)([^,]+?)\s+ke\s+paas(?:\s*,|\s+|$)/i,
     /(?:,\s*|\s+)([^,]+?)\s+के\s+पास(?:\s*,|\s+|$)/,

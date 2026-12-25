@@ -226,7 +226,7 @@ describe("Eval API E2E", () => {
             return jsonResp({ events: [ndr], next_page: null });
           }
           if (String(url).endsWith("/v1/pincodes/560038")) {
-            return jsonResp({ pincode: "560038", serviceable: true });
+            return jsonResp({ pincode: "560038", valid: true, serviceable: true });
           }
           if (String(url).endsWith("/address")) {
             return jsonResp({ ok: true });
@@ -991,5 +991,127 @@ describe("Eval API E2E", () => {
     ).json();
     expect(bookYes.messages[0].text).toContain("Done!");
     expect(wrote).toBe(true);
+  });
+
+  it("preserves house number and landmark across rejected pincodes, hands over after 2 rejections, and hands over on checkPincode errors", async () => {
+    const db = createInMemorySupabase();
+    const ndr1 = makeNdr({
+      awb: "DLV_PIN_KEEP",
+      ndr_id: "NDR_PIN_1",
+      reason_code: "ADDRESS_ISSUE",
+      customer: { name: "K", phone: "9876543255", preferred_language: "en" },
+    });
+    const ndr2 = makeNdr({
+      awb: "DLV_PIN_2REJ",
+      ndr_id: "NDR_PIN_2",
+      reason_code: "ADDRESS_ISSUE",
+      customer: { name: "L", phone: "9876543256", preferred_language: "en" },
+    });
+    const ndr3 = makeNdr({
+      awb: "DLV_PIN_ERR",
+      ndr_id: "NDR_PIN_3",
+      reason_code: "ADDRESS_ISSUE",
+      customer: { name: "M", phone: "9876543257", preferred_language: "en" },
+    });
+
+    let writtenAddress: Record<string, unknown> | null = null;
+    const createTms = (key: string) =>
+      new TmsClient({
+        apiKey: key,
+        maxRetries: 1,
+        baseBackoffMs: 1,
+        maxTotalWaitMs: 100,
+        sleepImpl: async () => {},
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes("awb=DLV_PIN_KEEP")) return jsonResp({ events: [ndr1], next_page: null });
+          if (u.includes("awb=DLV_PIN_2REJ")) return jsonResp({ events: [ndr2], next_page: null });
+          if (u.includes("awb=DLV_PIN_ERR")) return jsonResp({ events: [ndr3], next_page: null });
+          if (u.endsWith("/v1/pincodes/800001")) {
+            return jsonResp({ pincode: "800001", valid: true, serviceable: false });
+          }
+          if (u.endsWith("/v1/pincodes/411001")) {
+            return jsonResp({ pincode: "411001", valid: true, serviceable: false });
+          }
+          if (u.endsWith("/v1/pincodes/560038")) {
+            return jsonResp({ pincode: "560038", valid: true, serviceable: true });
+          }
+          if (u.endsWith("/v1/pincodes/560001")) {
+            return jsonResp({ error: "server error" }, 500);
+          }
+          if (u.endsWith("/address") && init?.method === "POST") {
+            writtenAddress = JSON.parse(String(init.body)) as Record<string, unknown>;
+            return jsonResp({ ok: true });
+          }
+          return jsonResp({}, 404);
+        },
+      });
+
+    // Case A: 1st pincode rejected (800001), then valid 560038 -> keeps house no & landmark
+    const c1 = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_PIN_KEEP", tms_api_key: "k-pin-1" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    await handleEvalMessage(
+      c1.conversation_id,
+      { text: "House 14, 2nd Cross, near SBI ATM, 800001" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    await handleEvalMessage(
+      c1.conversation_id,
+      { text: "560038" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    await handleEvalMessage(
+      c1.conversation_id,
+      { text: "Yes" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    expect(writtenAddress).toEqual({
+      line1: "House 14, 2nd Cross",
+      landmark: "SBI ATM",
+      city: "Bengaluru",
+      pincode: "560038",
+    });
+
+    // Case B: 2 rejected pincodes (800001 then 411001) -> hand over to team
+    const c2 = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_PIN_2REJ", tms_api_key: "k-pin-2" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    await handleEvalMessage(
+      c2.conversation_id,
+      { text: "Flat 9, MG Road, near Metro, 800001" },
+      { supabase: db.client, createTmsClient: createTms }
+    );
+    const rej2 = await (
+      await handleEvalMessage(
+        c2.conversation_id,
+        { text: "411001" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(rej2.messages[0].text.toLowerCase()).toContain("support team");
+
+    // Case C: checkPincode 500 error -> retries then hands over, never says "not serviceable"
+    const c3 = await (
+      await handleCreateEvalConversation(
+        { awb: "DLV_PIN_ERR", tms_api_key: "k-pin-3" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    const errRes = await (
+      await handleEvalMessage(
+        c3.conversation_id,
+        { text: "Flat 9, MG Road, near Metro, 560001" },
+        { supabase: db.client, createTmsClient: createTms }
+      )
+    ).json();
+    expect(errRes.messages[0].text.toLowerCase()).not.toContain("not serviceable");
+    expect(errRes.messages[0].text.toLowerCase()).toContain("support team");
   });
 });

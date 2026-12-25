@@ -26,6 +26,7 @@ export interface AddressPendingPayload {
   landmark: string;
   city: string;
   pincode: string;
+  rejected_pincode_count?: number;
 }
 
 export interface PrepaidPendingPayload {

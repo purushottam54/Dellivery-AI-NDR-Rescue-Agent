@@ -163,8 +163,9 @@ async function runSample(sample: SampleConv): Promise<{ pass: boolean; reason?: 
         }
         if (u.includes("/v1/pincodes/")) {
           const pin = u.split("/").pop() ?? "";
+          const isValid = /^[1-9]\d{5}$/.test(pin);
           return new Response(
-            JSON.stringify({ pincode: pin, serviceable: /^[1-9]\d{5}$/.test(pin) }),
+            JSON.stringify({ pincode: pin, valid: isValid, serviceable: isValid }),
             { status: 200 }
           );
         }

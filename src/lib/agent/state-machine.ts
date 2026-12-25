@@ -688,22 +688,32 @@ export async function processCustomerTurn(
         : null
     ) as Partial<AddressPendingPayload> | null;
 
-    const line1 = parsed.line1 ?? prev?.line1;
-    const landmark = parsed.landmark ?? prev?.landmark ?? "";
+    // Preserve house number/line1 and landmark across turns while asking for a new pincode
+    const line1 = parsed.line1 || prev?.line1 || "";
+    const landmark = parsed.landmark || prev?.landmark || "";
     const rawPin = parsed.rawPincode;
-    const validPin = parsed.pincode ?? prev?.pincode;
+    const validPin = parsed.pincode || prev?.pincode || "";
+    const prevRejectedCount = prev?.rejected_pincode_count ?? 0;
 
-    // If customer supplied a non-6-digit pincode (e.g. 5 digits), reject immediately
+    // If customer supplied a non-6-digit pincode (e.g. 5 digits), reject or handover after 2
     if (rawPin && !parsed.pincode) {
+      const nextRejectedCount = prevRejectedCount + 1;
+      if (nextRejectedCount >= 2) {
+        return finish("HANDOVER", TEMPLATES.handover[lang], null, null, {
+          event_type: "handover",
+          payload: { reason: "pincode_rejected_twice" },
+        });
+      }
       return finish(
         "AWAITING_ADDRESS",
         TEMPLATES.invalidPincode[lang],
         "address_update",
         {
-          line1: line1 ?? "",
+          line1,
           landmark,
           city: shipment.city,
           pincode: "",
+          rejected_pincode_count: nextRejectedCount,
         }
       );
     }
@@ -714,10 +724,11 @@ export async function processCustomerTurn(
         TEMPLATES.missingAddressParts[lang],
         "address_update",
         {
-          line1: line1 ?? "",
+          line1,
           landmark,
           city: shipment.city,
-          pincode: validPin ?? "",
+          pincode: validPin,
+          rejected_pincode_count: prevRejectedCount,
         }
       );
     }
@@ -725,21 +736,37 @@ export async function processCustomerTurn(
     // Check pincode serviceability with the conversation's TMS client before confirming
     try {
       const check = await tms.checkPincode(validPin);
-      if (!check.serviceable) {
+      if (check.valid === false || !check.serviceable) {
+        const nextRejectedCount = prevRejectedCount + 1;
+        if (nextRejectedCount >= 2) {
+          return finish("HANDOVER", TEMPLATES.handover[lang], null, null, {
+            event_type: "handover",
+            payload: { reason: "pincode_rejected_twice" },
+          });
+        }
+        const msg =
+          check.valid === false
+            ? TEMPLATES.invalidPincode[lang]
+            : TEMPLATES.unserviceablePincode[lang];
         return finish(
           "AWAITING_ADDRESS",
-          TEMPLATES.unserviceablePincode[lang],
+          msg,
           "address_update",
           {
             line1,
             landmark,
             city: shipment.city,
             pincode: "",
+            rejected_pincode_count: nextRejectedCount,
           }
         );
       }
     } catch {
-      return finish("HANDOVER", TEMPLATES.handover[lang], null, null);
+      // Timeout, 429, 500, or auth error: never say "not serviceable", hand over to desk
+      return finish("HANDOVER", TEMPLATES.handover[lang], null, null, {
+        event_type: "handover",
+        payload: { reason: "pincode_check_failed" },
+      });
     }
 
     const addrPayload: AddressPendingPayload = {

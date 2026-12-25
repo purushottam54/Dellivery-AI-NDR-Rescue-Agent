@@ -74,6 +74,7 @@ export interface Shipment {
 
 export interface PincodeServiceability {
   pincode: string;
+  valid?: boolean;
   serviceable: boolean;
   city?: string;
   state?: string;
