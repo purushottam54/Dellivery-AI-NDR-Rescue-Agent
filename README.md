@@ -49,7 +49,16 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
 
 ---
 
-## Test Logins & Links
+## Live Deployment & Demo Login
+
+- **Live App**: https://dellivery-ai-ndr-rescue-agent.vercel.app/
+- **Customer Chat**: https://dellivery-ai-ndr-rescue-agent.vercel.app/chat
+- **Team Dashboard**: https://dellivery-ai-ndr-rescue-agent.vercel.app/dashboard
+- **Demo Login**: Open https://dellivery-ai-ndr-rescue-agent.vercel.app/login, enter any agent name (e.g. `Fatima`), and sign in with your configured `DASHBOARD_PASSWORD` (stored in Vercel Environment Variables / `.env`).
+
+---
+
+## Test Logins & Links (Local)
 
 - **Home**: http://localhost:3000
 - **Customer Chat**: http://localhost:3000/chat — pick any synced AWB (or type one) to chat in English, Hinglish, Hindi, or Tamil.
@@ -87,5 +96,7 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
 
 - **TypeScript & Automated Tests**: `npm run typecheck` passed (0 errors); `npm test` passed **23/23** tests across `tms-client.test.ts` (7), `dates-and-parsers.test.ts` (4), and `eval-api.test.ts` (12, including all 5 failure reasons × 4 languages, per-key `STOP` isolation, lost-response timeline reconciliation, double `"yes"`, and PII/LLM isolation).
 - **Sample Dataset Eval (`sample_conversations.jsonl`)**: **200/200 (100.0%)** on the 200-sample tune split, **99/100 (99.0%)** on the 100-sample holdout split, and **40/40** on noisy/typo/slang Hinglish messages.
-- **Live Localhost & TMS Verification**: `/api/sync` synced pages from the TMS sandbox, auto-started chats, and recorded `tms_reattempt` (`result: "success"`) and `ops_takeover` in `timeline_events`; `DLVE4E9100001` was verified on the TMS (`status: REATTEMPT_SCHEDULED`).
+- **Live Localhost & Vercel Verification**:
+  - Live Vercel (`/api/eval/conversations` + `/api/eval/conversations/{id}/messages` on `https://dellivery-ai-ndr-rescue-agent.vercel.app/`): **PASS** on `ADDRESS_PINCODE` (5-digit rejection → full address confirmation → `Done!`), `HINDI` (`हो गया!`), `TAMIL` (`முடிந்தது!`), and `STOP` (opt-out confirmation once, then `[]`). `/chat` and `/login` both returned HTTP `200`.
+  - Local `/api/sync` synced pages from the TMS sandbox, auto-started chats, and recorded `tms_reattempt` (`result: "success"`) and `ops_takeover` in `timeline_events`; `DLVE4E9100001` was verified on the TMS (`status: REATTEMPT_SCHEDULED`).
 - **Limitation**: The 30 req/min per-key rate limiter (`PerKeyRateLimiter`) runs in process memory, so on multi-instance Vercel deployments concurrent serverless functions do not share the counter and rely on `TmsClient`'s `429 Retry-After` handling within the capped wait budget.
