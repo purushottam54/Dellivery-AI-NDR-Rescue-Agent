@@ -55,6 +55,10 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
 - **Customer Chat**: https://dellivery-ai-ndr-rescue-agent.vercel.app/chat
 - **Team Dashboard**: https://dellivery-ai-ndr-rescue-agent.vercel.app/dashboard
 - **Demo Login**: Open https://dellivery-ai-ndr-rescue-agent.vercel.app/login, enter any agent name (e.g. `Fatima`), and sign in with your configured `DASHBOARD_PASSWORD` (stored in Vercel Environment Variables / `.env`).
+ ### Live demo login (for judges)
+- URL: https://dellivery-ai-ndr-rescue-agent.vercel.app/login
+- Agent name: Fatima
+- Password: 123
 
 ---
 
@@ -62,7 +66,7 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
 
 - **Home**: http://localhost:3000
 - **Customer Chat**: http://localhost:3000/chat — pick any synced AWB (or type one) to chat in English, Hinglish, Hindi, or Tamil.
-- **Team Dashboard Login**: http://localhost:3000/login — enter any agent name (e.g. `Fatima`) and the `DASHBOARD_PASSWORD` from your `.env` file.
+- **Team Dashboard Login**: http://localhost:3000/login — enter any agent name (e.g. `Fatima`) and the `DASHBOARD_PASSWORD`is `123`
 - **Team Dashboard**: http://localhost:3000/dashboard — view metrics, filter chats, take over conversations, send manual replies, and inspect timeline events.
 
 ---
