@@ -54,7 +54,7 @@ An automated WhatsApp-style NDR (Non-Delivery Report) rescue agent and operation
 - **Live App**: https://dellivery-ai-ndr-rescue-agent.vercel.app/
 - **Customer Chat**: https://dellivery-ai-ndr-rescue-agent.vercel.app/chat
 - **Team Dashboard**: https://dellivery-ai-ndr-rescue-agent.vercel.app/dashboard
-- **Demo Login**: Open https://dellivery-ai-ndr-rescue-agent.vercel.app/login, enter any agent name (e.g. `Fatima`), and sign in with your configured `DASHBOARD_PASSWORD` (stored in Vercel Environment Variables / `.env`).
+- **Demo Login**: Open https://dellivery-ai-ndr-rescue-agent.vercel.app/login, enter any agent name (e.g. `Fatima`), and sign in with your configured `DASHBOARD_PASSWORD` is `123`.
  ### Live demo login (for judges)
 - URL: https://dellivery-ai-ndr-rescue-agent.vercel.app/login
 - Agent name: Fatima
